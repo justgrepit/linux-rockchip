@@ -270,10 +270,10 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 {
 	struct rockchip_pin_bank *bank = gpiochip_get_data(gc);
 	const struct rockchip_gpio_regs	*reg = bank->gpio_regs;
-	unsigned long flags, div_reg, freq, max_debounce;
+	unsigned long flags, div_reg, freq;
 	bool div_debounce_support;
 	unsigned int cur_div_reg;
-	u64 div;
+	u64 div, max_debounce;
 
 	div_debounce_support = (bank->gpio_type >= GPIO_TYPE_V2) && !IS_ERR(bank->db_clk);
 	if (debounce && div_debounce_support) {
@@ -291,9 +291,10 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 
 		div = (u64)debounce * freq;
 		if (bank->gpio_type == GPIO_TYPE_V2)
-			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC) - 1;
+			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC);
 		else
-			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC / 2) - 1;
+			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC / 2);
+		div_reg = div_reg ? div_reg - 1 : 0;
 	}
 
 	raw_spin_lock_irqsave(&bank->slock, flags);
@@ -1268,6 +1269,7 @@ static void rockchip_gpio_remove(struct platform_device *pdev)
 {
 	struct rockchip_pin_bank *bank = platform_get_drvdata(pdev);
 	struct rockchip_gpio_irq_affinity *entry, *tmp;
+	int i;
 
 	mutex_lock(&irq_affinity_mutex);
 	list_for_each_entry_safe(entry, tmp, &irq_affinity_list, list) {
@@ -1278,6 +1280,16 @@ static void rockchip_gpio_remove(struct platform_device *pdev)
 	}
 	mutex_unlock(&irq_affinity_mutex);
 	rockchip_gpio_remove_cpuhp();
+
+	irq_set_chained_handler_and_data(bank->irq[0], NULL, NULL);
+	for (i = 1; i < RK_GPIO_IRQ_MAX_NUM; i++) {
+		if (bank->irq_pins[i])
+			irq_set_chained_handler_and_data(bank->irq[i], NULL, NULL);
+	}
+	if (bank->domain) {
+		irq_domain_remove_generic_chips(bank->domain);
+		irq_domain_remove(bank->domain);
+	}
 
 	clk_disable_unprepare(bank->clk);
 	if (bitmap_empty(bank->db_clk_bitmap, RK_GPIO_BANK_MAX_PIN))
